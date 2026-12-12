@@ -17,6 +17,8 @@ function encode(db){
   (thread.messages||[]).forEach((message,position)=>{t.gm_messages[JSON.stringify([id,message.id])]={threadId:id,position,message:clone(message)}});
  }delete extra.threads;
  (db.reviews||[]).forEach((review,position)=>{t.gm_reviews[String(position)]={position,review:clone(review)}});delete extra.reviews;
+ // Shops and imported posts are sharded: one metadata row each, so a large chat import never rewrites one huge row.
+ for(const [key,prefix] of [['shops','shop:'],['posts','post:']]){for(const [id,v] of Object.entries(db[key]||{}))t.gm_metadata[prefix+id]=clone(v);delete extra[key]}
  t.gm_metadata.app=extra;return t;
 }
 function decode(t){
@@ -29,6 +31,7 @@ function decode(t){
  for(const v of Object.values(t.gm_messages).sort((a,b)=>a.position-b.position)){
   if(!db.threads[v.threadId])throw Error('Orphan message in database; refusing partial load');db.threads[v.threadId].messages.push(v.message);
  }
+ for(const [id,v] of Object.entries(t.gm_metadata)){const k=id.startsWith('shop:')?'shops':id.startsWith('post:')?'posts':null;if(k)(db[k]=db[k]||{})[id.slice(k==='shops'?5:5)]=clone(v)}
  db.reviews=Object.values(t.gm_reviews).sort((a,b)=>a.position-b.position).map(x=>x.review);return db;
 }
 function diff(before,after){const upserts={},deletes={};for(const t of TABLES){const rows={};for(const [id,v] of Object.entries(after[t]))if(JSON.stringify(before[t][id])!==JSON.stringify(v))rows[id]=v;const del=Object.keys(before[t]).filter(id=>!(id in after[t]));if(Object.keys(rows).length)upserts[t]=rows;if(del.length)deletes[t]=del}return {upserts,deletes}}

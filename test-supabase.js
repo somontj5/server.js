@@ -72,3 +72,5 @@ test('First cloud import checks read-back and fails closed on mismatched data',a
  try{await assert.rejects(store.open(source()),/read-back verification failed/);assert.equal((await d.pg.query('select count(*) as n from gm_users')).rows[0].n,1)}
  finally{clearInterval(store.timer);await d.pg.close()}
 });
+
+test('Shops and imported posts are sharded one-row-each and round-trip losslessly',()=>{const db={users:{},listings:{},sessions:{},codes:{},threads:{},reviews:[],searches:{},guestAccounts:{},aiQuota:{day:'d',used:3},shops:{s1:{id:'s1',name:'A'},s2:{id:'s2',name:'B'}},posts:{'s1-aa':{id:'s1-aa',status:'done'},'s2-bb':{id:'s2-bb',status:'new'}}};const t=encode(db);assert.ok(t.gm_metadata['shop:s1']&&t.gm_metadata['post:s2-bb']);assert.ok(!('shops' in t.gm_metadata.app)&&!('posts' in t.gm_metadata.app));assert.equal(t.gm_metadata.app.aiQuota.used,3);assert.deepEqual(decode(t).shops,db.shops);assert.deepEqual(decode(t).posts,db.posts);});

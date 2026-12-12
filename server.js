@@ -45,6 +45,8 @@ const priceNum = p => { const m = String(p||'').replace(/\s/g,'').match(/\d+([.,
 const onlyDigits = v => String(v == null ? '' : v).replace(/\D/g, '');
 function tjPhone(v) { let d = onlyDigits(v); if (!d) return ''; if (d.length === 12 && d.startsWith('992')) d = d.slice(3); if (d.length !== 9) need(400, 'Номер телефона: +992 и 9 цифр'); return '+992 ' + d.slice(0,2) + ' ' + d.slice(2,5) + ' ' + d.slice(5,7) + ' ' + d.slice(7); }
 const isTop = l => l.boostedUntil && l.boostedUntil > now();
+// Публично видно: не в архиве и прошло модерацию (старые объявления без modState считаются проверенными).
+const isPub = l => !!l && !l.archived && (!l.modState || l.modState === 'ok');
 
 /* ================= Telegram ================= */
 let BOT = '';
@@ -104,7 +106,7 @@ async function onMessage(m) {
 // Карточка объявления в Telegram (ссылка «поделиться» ведёт сюда — она постоянная, в отличие от адреса туннеля)
 async function sendCard(chat, id) {
   const l = db.listings[id];
-  if (!l || l.archived) return say(chat, '😔 Объявление снято с публикации или удалено.');
+  if (!isPub(l)) return say(chat, '😔 Объявление снято с публикации или удалено.');
   const s = db.users[l.sellerId] || {}, ph = l.contact && l.contact !== 'chat' ? (l.phone || s.phone || '') : '';
   const cap = `${l.name}\nЦена: ${Pricing.text(l)}\n${l.bazaar ? 'Базар ' + l.bazaar + ', ' : ''}${l.sector ? 'сектор ' + l.sector + ', ' : ''}Ряд ${l.row}, магазин №${l.shopNum} (${l.shopName})` + (ph ? `\nТелефон: ${ph}` : '') + (l.desc ? `\n\n${l.desc.slice(0, 600)}` : '') + '\n\nНаписать продавцу можно в приложении SUGD.TJ.';
   const p = l.photos[0];
@@ -356,7 +358,7 @@ function listingOut(l, full) {
   const s = db.users[l.sellerId] || {};
   // Tagging is internal: never return training/debug fields, even to the owner.
   const o = Object.assign({}, l, { top: isTop(l), seller: pubUser(s), shareUrl: shareUrl(l.id) });
-  for (const k of ['tags','atags','tt','tu','nu','mtags','hideTags','ai','ai2','aiAt','aiSub','aiGender','aiSeason','aiVersion','aiModel','unknownCounted','st']) delete o[k];
+  for (const k of ['tags','atags','tt','tu','nu','mtags','hideTags','ai','ai2','aiAt','aiSub','aiGender','aiSeason','aiVersion','aiModel','unknownCounted','st','modHash','modTry','modAt','modBy','modDoneAt','importKey','importPost','importAi']) delete o[k];
   o.priceNum = Pricing.original(l); o.discountPrice = Pricing.sale(l); o.effectivePrice = effectivePrice(l); o.price = Pricing.text(l);
   o.favCount = l.favCount || 0; o.views = l.views || 0;
   if(cloud.cfg)o.photos=l.photos.map((_,i)=>cloud.publicPhoto(l,i,PUB||''));
@@ -388,7 +390,7 @@ function relevance(l, qs, raw) {
 const EN = "qwertyuiop[]asdfghjkl;'zxcvbnm,.", RU = 'йцукенгшщзхъфывапролджэячсмитьбю';
 const swapLayout = q => /[a-z]/i.test(q) && !/[а-я]/i.test(q) ? String(q).toLowerCase().split('').map(c => { const i = EN.indexOf(c); return i >= 0 ? RU[i] : c; }).join('') : null;
 function matches(l, s) {
-  if (l.archived) return false;
+  if (!isPub(l)) return false;
   if (s.cat && s.cat !== 'all' && l.cat !== s.cat) return false;
   if (s.sub && l.sub !== s.sub) return false;
   if (s.section && l.section !== s.section) return false;
@@ -464,6 +466,11 @@ const routes = [];
 const route = (m, p, auth, h) => routes.push({ m, re: new RegExp('^' + p.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), auth, h });
 class E extends Error { constructor(c, m) { super(m); this.code = c; } }
 const need = (c, m) => { throw new E(c, m); };
+
+/* ================= Админка: модерация ИИ, магазины, импорт чатов ================= */
+const admin = require('./admin-core')({ db, touch, flush, cloud, route, need, rid, now, str, cleanListing, tagIt, tjPhone, bazOf, listingOut, notify,
+  Catalog, Sizes, Validation, onlyDigits, env: process.env, stopping: () => stopping });
+
 
 route('GET', '/', 0, () => ({ ok:true, app:'SUGD.TJ', bot: BOT ? '@' + BOT : null, time: now() }));
 route('GET', '/health', 0, () => {if(cloud.cfg&&!cloud.healthy)need(503,'Хранилище временно недоступно');return {ok:true,storage:cloud.cfg?'supabase':'file'};});
@@ -595,7 +602,7 @@ route('GET', '/listings', 0, (q, b, u) => {
   if (q.sizes) { try { q.sizes = Sizes.query(q.sizes); } catch (e) { need(400, e.message); } }
   else if (q.size) { const ctx = {cat:q.sub || (q.cat === 'clothes' ? '' : q.cat),section:q.section,a:{gender:q.gender,ageGroup:q.ageGroup}}; q.sizes = Sizes.parse(q.size, ctx); if (!Sizes.has(q.sizes)) need(400, 'Укажите категорию и корректный размер'); }
   let arr = Object.values(db.listings);
-  if (q.seller) { arr = arr.filter(l => l.sellerId === (q.seller === 'me' && u ? u.id : q.seller)); if (q.archived !== undefined) arr = arr.filter(l => !!l.archived === (q.archived === '1')); else if (!(u && q.seller === 'me')) arr = arr.filter(l => !l.archived); }
+  if (q.seller) { arr = arr.filter(l => l.sellerId === (q.seller === 'me' && u ? u.id : q.seller)); const mine = u && (q.seller === 'me' || q.seller === u.id); if (!mine) arr = arr.filter(isPub); if (q.archived !== undefined) arr = arr.filter(l => !!l.archived === (q.archived === '1')); }
   else { let qq = q, all = arr; arr = all.filter(l => matches(l, qq));
     if (!arr.length && q.q) { const sw = swapLayout(q.q); if (sw) { qq = Object.assign({}, q, { q: sw }); arr = all.filter(l => matches(l, qq)); if (arr.length) var fixedQ = sw; } }
     if (q.q && !+q.offset) { const k = String(qq.q).toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 50); if (k && arr.length) { db.qlog = db.qlog || {}; db.qlog[k] = (db.qlog[k] || 0) + 1; } if (u) learnQuery(u, qq, 'search'); }
@@ -618,18 +625,18 @@ route('GET', '/suggest', 0, (q) => {
   const add = (p, w) => { p = p.replace(/\s+/g, ' ').trim(); if (p && p !== n && p.startsWith(n.split(' ')[0].slice(0, 2))) cnt[p] = (cnt[p] || 0) + w; };
   for (const [k, c] of Object.entries(db.qlog || {})) if (k.startsWith(n)) add(k, 3 + Math.log2(1 + c));
   const t = n.split(' '), last = t.pop(), head = t.join(' ');
-  for (const l of Object.values(db.listings)) { if (l.archived) continue; const nm = String(l.name || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  for (const l of Object.values(db.listings)) { if (!isPub(l)) continue; const nm = String(l.name || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
     if (nm.startsWith(n)) add(nm.split(' ').slice(0, t.length + 3).join(' '), 2);
     else for (const w of nm.split(' ')) if (w.length >= 3 && last && w.startsWith(last)) add((head ? head + ' ' : '') + w, 1); }
   return { items: Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a] || a.length - b.length).slice(0, 8), q: n !== raw ? n : undefined };
 });
-route('GET', '/listings/:id', 0, (q, b, u, r, p) => { const l = db.listings[p.id] || need(404, 'Объявление не найдено'); const tracked = learnListing(u, l, 'view'); if (!u || tracked) { l.views = (l.views||0) + 1; bump(l, 'v'); } touch(); return listingOut(l, true); });
+route('GET', '/listings/:id', 0, (q, b, u, r, p) => { const l = db.listings[p.id] || need(404, 'Объявление не найдено'); if (!(isPub(l) || l.archived || (u && (u.id === l.sellerId || u.admin)))) need(404, 'Объявление на проверке'); const tracked = learnListing(u, l, 'view'); if (!u || tracked) { l.views = (l.views||0) + 1; bump(l, 'v'); } touch(); return listingOut(l, true); });
 // «Похожие объявления»: совпадение автотегов (включая найденные по словарю синонимы)
 route('GET', '/listings/:id/similar', 0, (q, b, u, r, p) => {
   const l = db.listings[p.id] || need(404, 'Объявление не найдено');
   const baseTags = new Set(l.tags || makeTags(l)), hidden = new Set(u && u.hidden || []);
   const baseWords = new Set(words(l.name));
-  const candidates = Object.values(db.listings).filter(x => !x.archived && x.id !== l.id && !hidden.has(x.id) && (!u || x.sellerId !== u.id));
+  const candidates = Object.values(db.listings).filter(x => isPub(x) && x.id !== l.id && !hidden.has(x.id) && (!u || x.sellerId !== u.id));
   const recOrder = new Map(recommend(candidates, u).map((x, i) => [x.id, i]));
   const productKeys = new Set(['двойка','тройка','халат','костюм','платье','юбка','рубашка','футболка','худи','свитер','кардиган','кофта','брюки','джинсы','шорты','куртка','шуба','пальто']);
   const baseProducts=TAGS.layer2(l.name).tags.filter(t=>productKeys.has(t));
@@ -686,15 +693,18 @@ route('POST', '/listings', 1, (q, b, u) => {
   if (!l.photos.length) need(400, 'Добавьте фото');
   if (!l.row || !l.shopNum || !l.shopName) need(400, 'Укажите ряд, номер и название магазина');
   checkShop(l.shopNum, u.id, u.shopNum);
-  tagIt(l); db.listings[l.id] = l;
+  tagIt(l); db.listings[l.id] = l; admin.onListingCreated(l, u);
   saveAddr(u, l);
   touch();
-  // уведомления по сохранённым поискам
-  for (const s of Object.values(db.searches)) if (s.userId !== u.id && matches(l, s)) notify(s.userId, `Новое по вашему поиску «${s.title}»:\n${l.name} — ${Pricing.text(l)}\nРяд ${l.row}, магазин №${l.shopNum}`);
+  if (isPub(l)) announce(l);
   return listingOut(l, true);
 });
+function announce(l) {   // уведомления по сохранённым поискам — когда объявление стало публичным
+  const u = { id: l.sellerId };
+  for (const s of Object.values(db.searches)) if (s.userId !== u.id && matches(l, s)) notify(s.userId, `Новое по вашему поиску «${s.title}»:\n${l.name} — ${Pricing.text(l)}\nРяд ${l.row}, магазин №${l.shopNum}`);
+}
 function own(p, u) { const l = db.listings[p.id] || need(404, 'Объявление не найдено'); if (l.sellerId !== u.id) need(403, 'Это не ваше объявление'); return l; }
-route('PUT', '/listings/:id', 1, (q, b, u, r, p) => { fillAddr(b, u); if (b.shopNum !== undefined) checkShop(onlyDigits(b.shopNum).replace(/^0+/, '').slice(0, 4), u.id, u.shopNum); const current = own(p, u), l = cleanListing(b, { ...current }); Object.assign(current, l); saveAddr(u, l); l.updatedAt = now(); l.aiAt = 0; l.ai2 = []; delete l.aiVersion; tagIt(l); touch(); return listingOut(l, true); });
+route('PUT', '/listings/:id', 1, (q, b, u, r, p) => { fillAddr(b, u); if (b.shopNum !== undefined) checkShop(onlyDigits(b.shopNum).replace(/^0+/, '').slice(0, 4), u.id, u.shopNum); const current = own(p, u), l = cleanListing(b, { ...current }); const wasPub = isPub(current); Object.assign(current, l); saveAddr(u, current); current.updatedAt = now(); current.aiAt = 0; current.ai2 = []; delete current.aiVersion; tagIt(current); admin.onListingEdited(current, u); touch(); if (!wasPub && isPub(current)) announce(current); return listingOut(current, true); });
 route('POST', '/listings/:id/archive', 1, (q, b, u, r, p) => { const l = own(p, u); l.archived = true; touch(); return listingOut(l, true); });
 route('POST', '/listings/:id/restore', 1, (q, b, u, r, p) => { const l = own(p, u); l.archived = false; l.createdAt = now(); touch(); return listingOut(l, true); });
 route('POST', '/listings/:id/rise', 1, (q, b, u, r, p) => { const l = own(p, u); l.boostedUntil = now() + 7*864e5; l.freeRiseUsed = true; touch(); return listingOut(l, true); });
@@ -712,7 +722,7 @@ route('GET', '/my/stats', 1, (q, b, u) => {
   const sum = k => items.reduce((s,x) => s + x[k], 0);
   return { days, total: { views:sum('views'), favs:sum('favCount'), chats:sum('chats'), listings:items.length }, items };
 });
-route('GET', '/favorites', 1, (q, b, u) => ({ items: (u.favs||[]).map(id => db.listings[id]).filter(Boolean).map(l => listingOut(l)) }));
+route('GET', '/favorites', 1, (q, b, u) => ({ items: (u.favs||[]).map(id => db.listings[id]).filter(isPub).map(l => listingOut(l)) }));
 route('POST', '/favorites/:id', 1, (q, b, u, r, p) => { u.favs = u.favs || []; if (!u.favs.includes(p.id)) { u.favs.push(p.id); const fl = db.listings[p.id]; if (fl) { fl.favCount = (fl.favCount||0) + 1; bump(fl, 'f'); } learnListing(u, db.listings[p.id], 'fav'); } touch(); return { ok:true, favs:u.favs }; });
 route('DELETE', '/favorites/:id', 1, (q, b, u, r, p) => { if ((u.favs||[]).includes(p.id)) { learnListing(u, db.listings[p.id], 'unfav'); const fl = db.listings[p.id]; if (fl) fl.favCount = Math.max(0, (fl.favCount||0) - 1); } u.favs = (u.favs||[]).filter(x => x !== p.id); touch(); return { ok:true, favs:u.favs }; });
 
@@ -872,7 +882,7 @@ route('POST', '/events', 1, (q, b, u) => {
 });
 route('GET', '/recs', 0, (q, b, u) => {   // короткая подборка «Для вас»
   const ex = q.exclude ? String(q.exclude).split(',') : [];
-  const arr = recommend(Object.values(db.listings).filter(l => !l.archived && !ex.includes(l.id) && (!u || l.sellerId !== u.id)), u);
+  const arr = recommend(Object.values(db.listings).filter(l => isPub(l) && !ex.includes(l.id) && (!u || l.sellerId !== u.id)), u);
   return { personal: !!(u && u.interests && Object.keys(u.interests).length), items: arr.slice(0, Math.min(+q.limit || 20, 50)).map(l => listingOut(l)) };
 });
 route('GET', '/me/interests', 1, (q, b, u) => {   // отладка: что система «думает» о пользователе
@@ -902,13 +912,13 @@ http.createServer(async (req, res) => {
     const appLink = 'glassmarket://listing/' + encodeURIComponent(lm[1]);
     const download = 'https://github.com/somontj5/server.js/raw/main/apk/SUGD.TJ-9.24.apk';
     const intent = 'intent://listing/' + encodeURIComponent(lm[1]) + '#Intent;scheme=glassmarket;package=ru.glassmarket.app;S.browser_fallback_url=' + encodeURIComponent(download) + ';end';
-    const html = l && !l.archived ? `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>${esc(l.name)}</title><meta property="og:title" content="${esc(l.name + ' — ' + Pricing.text(l))}"><meta property="og:description" content="${esc('Ряд ' + l.row + ', магазин №' + l.shopNum)}">
+    const html = isPub(l) ? `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>${esc(l.name)}</title><meta property="og:title" content="${esc(l.name + ' — ' + Pricing.text(l))}"><meta property="og:description" content="${esc('Ряд ' + l.row + ', магазин №' + l.shopNum)}">
 <body style="font-family:sans-serif;max-width:520px;margin:auto;padding:12px">${l.photos[0] ? `<img src="/l/${esc(l.id)}/photo" style="width:100%;border-radius:12px">` : ''}<h2>${esc(l.name)}</h2><h3>${esc(Pricing.text(l))}</h3><p>${l.bazaar ? 'Базар ' + esc(l.bazaar) + ', ' : ''}${l.sector ? 'сектор ' + esc(l.sector) + ', ' : ''}Ряд ${esc(l.row)}, магазин №${esc(l.shopNum)} (${esc(l.shopName)})</p>${l.material ? `<p>Материал: ${esc(l.material)}</p>` : ''}<p style="white-space:pre-wrap">${esc(l.desc)}</p><a id="openApp" href="${esc(intent)}" style="display:block;text-align:center;background:#075b46;color:#fff;padding:14px;border-radius:12px;text-decoration:none">Открыть в SUGD.TJ</a><p style="text-align:center"><a href="${download}">Скачать SUGD.TJ 9.24</a></p><p style="color:#777;font-size:13px">Если приложение не открылось автоматически, нажмите кнопку выше.</p><script>if(/Android/i.test(navigator.userAgent))location.href=${JSON.stringify(appLink)};</script></body>`
       : '<!doctype html><meta charset=utf-8><h3 style="font-family:sans-serif">Объявление снято с публикации</h3>';
-    res.writeHead(l && !l.archived ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control':'no-store', 'x-content-type-options':'nosniff' }); return res.end(html);
+    res.writeHead(isPub(l) ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control':'no-store', 'x-content-type-options':'nosniff' }); return res.end(html);
   }
   const pm = req.method === 'GET' && url.pathname.match(/^\/l\/([\w-]+)\/(?:photo|photos\/(\d+))$/);
-  if (pm) { const l = db.listings[pm[1]], raw = l && !l.archived && l.photos[Number(pm[2]||0)], ph = cloud.cfg ? await cloud.data(raw).catch(()=>null) : raw, m = ph && ph.match(/^data:(image\/\w+);base64,(.+)$/);
+  if (pm) { const l = db.listings[pm[1]], raw = isPub(l) && l.photos[Number(pm[2]||0)], ph = cloud.cfg ? await cloud.data(raw).catch(()=>null) : raw, m = ph && ph.match(/^data:(image\/\w+);base64,(.+)$/);
     if (m) { res.writeHead(200, { 'content-type': m[1], 'cache-control': 'max-age=86400' }); return res.end(Buffer.from(m[2], 'base64')); }
     if (ph) { res.writeHead(302, { location: ph }); return res.end(); } res.writeHead(404); return res.end(); }
   const im = req.method === 'GET' && url.pathname.match(/^\/ig\/([a-z0-9._]{1,30})\/pic$/);
